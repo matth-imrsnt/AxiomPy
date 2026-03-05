@@ -35,6 +35,210 @@ The processor ignores objects already under internal prefixes (`processed/`, `fa
 
 Supported check types are implemented in `src/axiompy/checks.py` (for example: `schema_validation`, `column_count`, `row_count`, `not_null`, `regex`, `allowed_values`, `unique`, `conditional_required`, `archive_validity`).
 
+## Check JSON Examples
+
+Each check entry belongs inside a ruleset `checks` array.
+
+### 1) `schema_validation`
+
+Required params:
+- `columns`
+
+Optional params:
+- `allowExtraColumns` (default `false`)
+
+```json
+{
+  "id": "schema_validation_check",
+  "type": "schema_validation",
+  "severity": "CRITICAL",
+  "enabled": true,
+  "params": {
+    "columns": ["id", "name", "email"],
+    "allowExtraColumns": false
+  }
+}
+```
+
+### 2) `column_count`
+
+Required params:
+- `expected`
+
+Optional params:
+- none
+
+```json
+{
+  "id": "column_count_check",
+  "type": "column_count",
+  "severity": "HIGH",
+  "enabled": true,
+  "params": {
+    "expected": 3
+  }
+}
+```
+
+### 3) `row_count`
+
+Required params:
+- none
+
+Optional params:
+- `min` (default `0`)
+- `max` (default very large integer)
+
+```json
+{
+  "id": "row_count_check",
+  "type": "row_count",
+  "severity": "MEDIUM",
+  "enabled": true,
+  "params": {
+    "min": 1,
+    "max": 1000000
+  }
+}
+```
+
+### 4) `not_null`
+
+Required params:
+- `columns`
+
+Optional params:
+- `maxNullPercent` (default `0`)
+
+```json
+{
+  "id": "not_null_check",
+  "type": "not_null",
+  "severity": "MEDIUM",
+  "enabled": true,
+  "params": {
+    "columns": ["id", "email"],
+    "maxNullPercent": 0
+  }
+}
+```
+
+### 5) `regex`
+
+Required params:
+- `column`
+- `pattern`
+
+Optional params:
+- `maxFailPercent` (default `0`)
+
+```json
+{
+  "id": "regex_check",
+  "type": "regex",
+  "severity": "MEDIUM",
+  "enabled": true,
+  "params": {
+    "column": "email",
+    "pattern": "^[^@]+@[^@]+\\.[^@]+$",
+    "maxFailPercent": 0
+  }
+}
+```
+
+### 6) `allowed_values`
+
+Required params:
+- `column`
+- `values`
+
+Optional params:
+- `maxFailPercent` (default `0`)
+
+```json
+{
+  "id": "allowed_values_check",
+  "type": "allowed_values",
+  "severity": "MEDIUM",
+  "enabled": true,
+  "params": {
+    "column": "status",
+    "values": ["NEW", "OPEN", "CLOSED"],
+    "maxFailPercent": 0
+  }
+}
+```
+
+### 7) `unique`
+
+Required params:
+- at least one of: `column` or `columns`
+
+Optional params:
+- `maxDuplicatePercent` (default `0`)
+
+```json
+{
+  "id": "unique_check",
+  "type": "unique",
+  "severity": "HIGH",
+  "enabled": true,
+  "params": {
+    "columns": ["id", "source_system"],
+    "maxDuplicatePercent": 0
+  }
+}
+```
+
+### 8) `conditional_required`
+
+Required params:
+- `if.column`
+- `if.equals`
+- `thenRequired`
+
+Optional params:
+- `maxFailPercent` (default `0`)
+
+```json
+{
+  "id": "conditional_required_check",
+  "type": "conditional_required",
+  "severity": "MEDIUM",
+  "enabled": true,
+  "params": {
+    "if": {
+      "column": "record_type",
+      "equals": "BUSINESS"
+    },
+    "thenRequired": ["company_name", "registration_number"],
+    "maxFailPercent": 0
+  }
+}
+```
+
+### 9) `archive_validity`
+
+Required params:
+- none
+
+Optional params:
+- `minBytes` (default `1`)
+- `requireNonEmptyZip` (default `true`)
+
+```json
+{
+  "id": "archive_validity_check",
+  "type": "archive_validity",
+  "severity": "HIGH",
+  "enabled": true,
+  "params": {
+    "minBytes": 1,
+    "requireNonEmptyZip": true
+  }
+}
+```
+
 ## Analytics (Athena)
 
 When `DqResultsEnabled=true`, Lambda writes JSON events to:
