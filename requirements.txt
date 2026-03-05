@@ -1,0 +1,1 @@
+# Runtime dependencies intentionally minimal; Lambda includes boto3.

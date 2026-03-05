@@ -1,0 +1,276 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AxiomPy - S3 PUT -> SQS -> Lambda data-quality processor
+
+Parameters:
+  InboundBucketName:
+    Type: String
+    Default: axiompy-inbound
+  ProcessedPrefix:
+    Type: String
+    Default: processed/
+  QuarantinePrefix:
+    Type: String
+    Default: failure/
+  UnmatchedPrefix:
+    Type: String
+    Default: unmatched/
+  UntransformedPrefix:
+    Type: String
+    Default: processing/untransformed/
+  AllowedExtensions:
+    Type: String
+    Default: txt,csv,xlsx,pdf,zip,gz,pak
+  RulesKey:
+    Type: String
+    Default: "rules/dq-config.json"
+    Description: S3 object key for rules JSON in the managed rules bucket
+  RulesRefreshIntervalMs:
+    Type: Number
+    Default: 0
+    Description: In-memory rules cache interval in milliseconds (0 disables cache)
+  DqResultsEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Enable writing one JSON DQ event per processed object
+  DqResultsBucket:
+    Type: String
+    Default: ""
+    Description: Optional target S3 bucket for DQ result JSON events (defaults to inbound bucket when empty)
+  DqResultsPrefix:
+    Type: String
+    Default: dq-results/
+    Description: Prefix where DQ result JSON events are written
+  DqIgnoredPrefixes:
+    Type: String
+    Default: processed/,failure/,unmatched/,processing/untransformed/,dq-results/,rules/
+    Description: Comma-separated prefixes the processor should ignore
+  AthenaDatabaseName:
+    Type: String
+    Default: axiompy_dq
+    Description: Glue/Athena database name for DQ analytics
+  AthenaTableName:
+    Type: String
+    Default: dq_results_json
+    Description: Glue/Athena external table name for DQ JSON events
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 120
+    MemorySize: 1024
+
+Conditions:
+  HasDqResultsBucket: !Not [!Equals [!Ref DqResultsBucket, ""]]
+
+Resources:
+  InboundQueueDLQ:
+    Type: AWS::SQS::Queue
+
+  InboundQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 180
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt InboundQueueDLQ.Arn
+        maxReceiveCount: 3
+
+  InboundBucket:
+    Type: AWS::S3::Bucket
+    DependsOn:
+      - InboundQueuePolicy
+    Properties:
+      BucketName: !Ref InboundBucketName
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:Put
+            Queue: !GetAtt InboundQueue.Arn
+
+  InboundQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref InboundQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowS3SendMessage
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt InboundQueue.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:s3:::${InboundBucketName}
+
+  DqRulesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  DqProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src.axiompy.handler.lambda_handler
+      Environment:
+        Variables:
+          RULES_LOCAL_PATH: rules/dq-config.json
+          RULES_BUCKET: !Ref DqRulesBucket
+          RULES_KEY: !Ref RulesKey
+          RULES_REFRESH_INTERVAL_MS: !Ref RulesRefreshIntervalMs
+          DQ_RESULTS_ENABLED: !Ref DqResultsEnabled
+          DQ_RESULTS_BUCKET: !Ref DqResultsBucket
+          DQ_RESULTS_PREFIX: !Ref DqResultsPrefix
+          DQ_IGNORED_PREFIXES: !Ref DqIgnoredPrefixes
+          DQ_PROCESSED_PREFIX: !Ref ProcessedPrefix
+          DQ_QUARANTINE_PREFIX: !Ref QuarantinePrefix
+          DQ_UNMATCHED_PREFIX: !Ref UnmatchedPrefix
+          DQ_UNTRANSFORMED_PREFIX: !Ref UntransformedPrefix
+          DQ_ALLOWED_EXTENSIONS: !Ref AllowedExtensions
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref InboundBucketName
+        - Statement:
+            Effect: Allow
+            Action:
+              - s3:GetObject
+            Resource: !Sub arn:${AWS::Partition}:s3:::${DqRulesBucket}/${RulesKey}
+        - !If
+          - HasDqResultsBucket
+          - Statement:
+              Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub arn:${AWS::Partition}:s3:::${DqResultsBucket}/${DqResultsPrefix}*
+          - !Ref AWS::NoValue
+        - SQSPollerPolicy:
+            QueueName: !GetAtt InboundQueue.QueueName
+      Events:
+        InboundQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt InboundQueue.Arn
+            BatchSize: 1
+            MaximumBatchingWindowInSeconds: 2
+
+  AthenaQueryResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  DqGlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Ref AthenaDatabaseName
+        Description: DQ result analytics database
+
+  DqResultsGlueTable:
+    Type: AWS::Glue::Table
+    DependsOn:
+      - DqGlueDatabase
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref AthenaDatabaseName
+      TableInput:
+        Name: !Ref AthenaTableName
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          EXTERNAL: "TRUE"
+          classification: json
+          projection.enabled: "true"
+          projection.yyyy.type: integer
+          projection.yyyy.range: 2025,2035
+          projection.mm.type: integer
+          projection.mm.range: 1,12
+          projection.mm.digits: 2
+          projection.dd.type: integer
+          projection.dd.range: 1,31
+          projection.dd.digits: 2
+          projection.hh.type: integer
+          projection.hh.range: 0,23
+          projection.hh.digits: 2
+          storage.location.template: !Sub s3://${InboundBucketName}/${DqResultsPrefix}yyyy=${!yyyy}/MM=${!mm}/dd=${!dd}/HH=${!hh}/
+        PartitionKeys:
+          - Name: yyyy
+            Type: string
+          - Name: mm
+            Type: string
+          - Name: dd
+            Type: string
+          - Name: hh
+            Type: string
+        StorageDescriptor:
+          Columns:
+            - Name: eventts
+              Type: string
+            - Name: requestid
+              Type: string
+            - Name: messageid
+              Type: string
+            - Name: bucket
+              Type: string
+            - Name: key
+              Type: string
+            - Name: result
+              Type: string
+            - Name: ruleset
+              Type: string
+            - Name: score
+              Type: bigint
+            - Name: failedchecks
+              Type: array<string>
+            - Name: destination
+              Type: string
+            - Name: reason
+              Type: string
+          Location: !Sub s3://${InboundBucketName}/${DqResultsPrefix}
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.openx.data.jsonserde.JsonSerDe
+
+  DqAthenaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub ${AWS::StackName}-dq
+      Description: Athena workgroup for AxiomPy DQ analytics
+      RecursiveDeleteOption: true
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        ResultConfiguration:
+          OutputLocation: !Sub s3://${AthenaQueryResultsBucket}/results/
+
+Outputs:
+  BucketName:
+    Value: !Ref InboundBucket
+  QueueUrl:
+    Value: !Ref InboundQueue
+  LambdaName:
+    Value: !Ref DqProcessorFunction
+  AthenaDatabaseName:
+    Value: !Ref AthenaDatabaseName
+  AthenaTableName:
+    Value: !Ref AthenaTableName
+  AthenaWorkGroupName:
+    Value: !Ref DqAthenaWorkGroup
+  AthenaQueryResultsBucketName:
+    Value: !Ref AthenaQueryResultsBucket
+  RulesBucketName:
+    Value: !Ref DqRulesBucket

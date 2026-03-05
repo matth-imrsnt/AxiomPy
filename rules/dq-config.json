@@ -1,0 +1,319 @@
+{
+  "routing": [
+    {
+      "id": "folder_categories_analyzed_route",
+      "match": {
+        "type": "regex",
+        "pattern": "(?i:^folder_categories(?:_.*)?(?:\\.[^.]+)?$)"
+      },
+      "ruleset": "folder_categories_analyzed_v1"
+    },
+    {
+      "id": "file_inventory_analyzed_route",
+      "match": {
+        "type": "regex",
+        "pattern": "(?i:^file_inventory(?:_.*)?(?:\\.[^.]+)?$)"
+      },
+      "ruleset": "file_inventory_analyzed_v1"
+    }
+  ],
+  "rulesets": [
+    {
+      "id": "folder_categories_analyzed_v1",
+      "fileType": "delimited_text",
+      "execution": {
+        "failFast": true,
+        "maxRuntimeSeconds": 120
+      },
+      "checks": [
+        {
+          "id": "column_count_check",
+          "type": "column_count",
+          "severity": "HIGH",
+          "enabled": true,
+          "params": {
+            "expected": 7
+          }
+        },
+        {
+          "id": "schema_validation_check",
+          "type": "schema_validation",
+          "severity": "CRITICAL",
+          "enabled": true,
+          "params": {
+            "columns": [
+              "folder_path",
+              "mode",
+              "total_files",
+              "primary_category",
+              "secondary_categories",
+              "category_counts_json",
+              "top_extensions"
+            ],
+            "allowExtraColumns": false
+          }
+        },
+        {
+          "id": "row_count_check",
+          "type": "row_count",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "min": 25
+          }
+        },
+        {
+          "id": "not_null_check",
+          "type": "not_null",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "columns": [
+              "folder_path",
+              "mode",
+              "total_files",
+              "primary_category",
+              "category_counts_json",
+              "top_extensions"
+            ]
+          }
+        },
+        {
+          "id": "unique_check",
+          "type": "unique",
+          "severity": "HIGH",
+          "enabled": true,
+          "params": {
+            "column": "folder_path"
+          }
+        },
+        {
+          "id": "allowed_values_check",
+          "type": "allowed_values",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "column": "primary_category",
+            "values": [
+              "Other",
+              "Archives",
+              "Audio",
+              "Code",
+              "Documents",
+              "Images",
+              "Mixed",
+              "PDFs",
+              "Presentations",
+              "Spreadsheets",
+              "Videos"
+            ]
+          }
+        },
+        {
+          "id": "regex_check",
+          "type": "regex",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "column": "total_files",
+            "pattern": "^\\d+$"
+          }
+        }
+      ],
+      "scoring": {
+        "weights": {
+          "CRITICAL": 100,
+          "HIGH": 50,
+          "MEDIUM": 10,
+          "LOW": 1
+        }
+      },
+      "scoreActions": [
+        {
+          "range": {
+            "min": 0,
+            "max": 0
+          },
+          "result": "PASSED",
+          "actions": [
+            {
+              "type": "tag",
+              "params": {
+                "dqStatus": "passed",
+                "ruleset": "folder_categories_analyzed_v1"
+              }
+            }
+          ]
+        },
+        {
+          "range": {
+            "min": 1,
+            "max": 1000000
+          },
+          "result": "REJECT",
+          "actions": [
+            {
+              "type": "quarantine",
+              "params": {
+                "location": "s3://dq-quarantine/folder_categories_analyzed/"
+              }
+            }
+          ]
+        }
+      ],
+      "transformation-req": false
+    },
+    {
+      "id": "file_inventory_analyzed_v1",
+      "fileType": "delimited_text",
+      "execution": {
+        "failFast": true,
+        "maxRuntimeSeconds": 120
+      },
+      "checks": [
+        {
+          "id": "column_count_check",
+          "type": "column_count",
+          "severity": "HIGH",
+          "enabled": true,
+          "params": {
+            "expected": 9
+          }
+        },
+        {
+          "id": "schema_validation_check",
+          "type": "schema_validation",
+          "severity": "CRITICAL",
+          "enabled": true,
+          "params": {
+            "columns": [
+              "file_path",
+              "folder_path",
+              "filename",
+              "extension",
+              "category",
+              "size_bytes",
+              "modified_time_iso",
+              "is_video",
+              "mime_guess"
+            ],
+            "allowExtraColumns": false
+          }
+        },
+        {
+          "id": "row_count_check",
+          "type": "row_count",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "min": 25
+          }
+        },
+        {
+          "id": "not_null_check",
+          "type": "not_null",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "columns": [
+              "file_path",
+              "folder_path",
+              "filename",
+              "extension",
+              "category",
+              "size_bytes",
+              "modified_time_iso",
+              "is_video"
+            ]
+          }
+        },
+        {
+          "id": "unique_check",
+          "type": "unique",
+          "severity": "HIGH",
+          "enabled": true,
+          "params": {
+            "columns": [
+              "file_path",
+              "filename",
+              "modified_time_iso"
+            ]
+          }
+        },
+        {
+          "id": "allowed_values_check",
+          "type": "allowed_values",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "column": "category",
+            "values": [
+              "Other",
+              "Archives",
+              "Audio",
+              "Code",
+              "PDFs",
+              "Videos",
+              "Documents",
+              "Images",
+              "Presentations",
+              "Spreadsheets"
+            ]
+          }
+        },
+        {
+          "id": "regex_check",
+          "type": "regex",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "column": "size_bytes",
+            "pattern": "^\\d+$"
+          }
+        }
+      ],
+      "scoring": {
+        "weights": {
+          "CRITICAL": 100,
+          "HIGH": 50,
+          "MEDIUM": 10,
+          "LOW": 1
+        }
+      },
+      "scoreActions": [
+        {
+          "range": {
+            "min": 0,
+            "max": 0
+          },
+          "result": "PASSED",
+          "actions": [
+            {
+              "type": "tag",
+              "params": {
+                "dqStatus": "passed",
+                "ruleset": "file_inventory_analyzed_v1"
+              }
+            }
+          ]
+        },
+        {
+          "range": {
+            "min": 1,
+            "max": 1000000
+          },
+          "result": "REJECT",
+          "actions": [
+            {
+              "type": "quarantine",
+              "params": {
+                "location": "s3://dq-quarantine/file_inventory_analyzed/"
+              }
+            }
+          ]
+        }
+      ],
+      "transformation-req": false
+    }
+  ]
+}
