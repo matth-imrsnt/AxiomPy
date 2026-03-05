@@ -239,6 +239,176 @@ Optional params:
 }
 ```
 
+## `dq-config.json` Structure
+
+This file has two top-level nodes:
+
+- `routing`: maps an incoming filename to a `ruleset` id
+- `rulesets`: defines validation behavior for each ruleset id
+
+### Top-level
+
+```json
+{
+  "routing": [],
+  "rulesets": []
+}
+```
+
+### `routing` node
+
+`routing` is an array of route objects. Each route has:
+
+- `id`: unique route identifier
+- `match.type`: currently `regex`
+- `match.pattern`: regex pattern matched against the filename only (not full S3 path)
+- `ruleset`: id of the target ruleset in `rulesets`
+
+Example:
+
+```json
+{
+  "id": "file_inventory_route",
+  "match": {
+    "type": "regex",
+    "pattern": "(?i:^file_inventory(?:_.*)?(?:\\.[^.]+)?$)"
+  },
+  "ruleset": "file_inventory_v1"
+}
+```
+
+### `rulesets` node
+
+`rulesets` is an array of ruleset objects. Each ruleset has:
+
+- `id`: ruleset id referenced by `routing.ruleset`
+- `fileType`: informational label (`delimited_text`, etc.)
+- `execution`:
+- `failFast`: stop early on first failed `CRITICAL` check
+- `maxRuntimeSeconds`: optional max check runtime
+- `checks`: array of check objects (see check examples above)
+- `scoring.weights`: severity-to-score mapping used when checks fail
+- `scoreActions`: maps score ranges to overall result and actions
+- `transformation-req`: if `true`, file is moved to untransformed prefix and checks are skipped
+
+### `scoreActions` node
+
+Each score action contains:
+
+- `range.min` / `range.max`: inclusive score range
+- `result`: overall result label (for example `PASSED`, `REJECT`)
+- `actions`: optional action list consumed by engine output
+
+Common pattern:
+
+- score `0` -> `PASSED`
+- score `>=1` -> `REJECT`
+
+## How It Hangs Together
+
+1. Lambda receives S3 event via SQS.
+2. Filename is matched against `routing[*].match.pattern`.
+3. Matched route points to a ruleset id.
+4. Ruleset checks run in order.
+5. Failed checks add score based on `scoring.weights`.
+6. `scoreActions` maps final score to overall result.
+7. File is moved:
+- `PASSED`/`ACCEPT_WITH_WARNINGS` -> `processed/`
+- otherwise -> `failure/`
+- unmatched route/ruleset -> `unmatched/`
+- `transformation-req=true` -> `processing/untransformed/`
+
+## Full Structural Example
+
+```json
+{
+  "routing": [
+    {
+      "id": "customers_route",
+      "match": {
+        "type": "regex",
+        "pattern": "(?i:^customers(?:_.*)?(?:\\.[^.]+)?$)"
+      },
+      "ruleset": "customers_v1"
+    }
+  ],
+  "rulesets": [
+    {
+      "id": "customers_v1",
+      "fileType": "delimited_text",
+      "execution": {
+        "failFast": true,
+        "maxRuntimeSeconds": 120
+      },
+      "checks": [
+        {
+          "id": "schema_check",
+          "type": "schema_validation",
+          "severity": "CRITICAL",
+          "enabled": true,
+          "params": {
+            "columns": ["id", "email", "status"],
+            "allowExtraColumns": false
+          }
+        },
+        {
+          "id": "status_allowed_values",
+          "type": "allowed_values",
+          "severity": "MEDIUM",
+          "enabled": true,
+          "params": {
+            "column": "status",
+            "values": ["ACTIVE", "INACTIVE"],
+            "maxFailPercent": 0
+          }
+        },
+        {
+          "id": "id_unique",
+          "type": "unique",
+          "severity": "HIGH",
+          "enabled": true,
+          "params": {
+            "column": "id",
+            "maxDuplicatePercent": 0
+          }
+        }
+      ],
+      "scoring": {
+        "weights": {
+          "CRITICAL": 100,
+          "HIGH": 50,
+          "MEDIUM": 10,
+          "LOW": 1
+        }
+      },
+      "scoreActions": [
+        {
+          "range": { "min": 0, "max": 0 },
+          "result": "PASSED",
+          "actions": [
+            {
+              "type": "tag",
+              "params": { "dqStatus": "passed", "ruleset": "customers_v1" }
+            }
+          ]
+        },
+        {
+          "range": { "min": 1, "max": 1000000 },
+          "result": "REJECT",
+          "actions": [
+            {
+              "type": "quarantine",
+              "params": { "location": "s3://example-quarantine/customers/" }
+            }
+          ]
+        }
+      ],
+      "transformation-req": false
+    }
+  ]
+}
+```
+
 ## Analytics (Athena)
 
 When `DqResultsEnabled=true`, Lambda writes JSON events to:
